@@ -19,6 +19,7 @@
 <style>
 :root{
   --primary:#4f46e5;--primary-dark:#3730a3;--primary-bg:#eef2ff;
+  --primary-light:rgba(79,70,229,.15);
   --success:#10b981;--success-bg:#ecfdf5;--warning:#f59e0b;--warning-bg:#fffbeb;
   --danger:#ef4444;--danger-bg:#fef2f2;--info:#3b82f6;--info-bg:#eff6ff;
   --teal:#0f766e; --teal-light:#ccfbf1;
@@ -361,11 +362,11 @@ tbody tr:hover{background:#f8fafc}
 
       <div class="grid-2col">
         <div class="card">
-          <div class="card-header"><div>📈 Pemasukan 5 Minggu Terakhir</h3><div class="card-subtitle">Diurutkan berdasarkan Week Helper A</div></div></div>
+          <div class="card-header"><div><h3>📈 Pemasukan 5 Minggu Terakhir</h3><div class="card-subtitle">Diurutkan berdasarkan Week Helper A</div></div></div>
           <div class="card-body"><div class="chart-container"><canvas id="revenueChart"></canvas></div></div>
         </div>
         <div class="card">
-          <div class="card-header"><div>🧾 Ringkasan Admin</h3><div class="card-subtitle">Perhitungan otomatis 10%</div></div></div>
+          <div class="card-header"><div><h3>🧾 Ringkasan Admin</h3><div class="card-subtitle">Perhitungan otomatis 10%</div></div></div>
           <div class="card-body">
             <div style="display:grid;gap:18px;">
               <div><div style="color:var(--text-muted);font-size:11px;margin-bottom:5px;">Pemasukan</div><div id="adminRevenue" style="font-size:23px;font-weight:800;">Rp 0</div></div>
@@ -382,11 +383,11 @@ tbody tr:hover{background:#f8fafc}
 
       <div class="grid-2col">
         <div class="card">
-          <div class="card-header"><div>🏆 Agent Paling Aktif</h3><div class="card-subtitle">Berdasarkan jumlah order</div></div></div>
+          <div class="card-header"><div><h3>🏆 Agent Paling Aktif</h3><div class="card-subtitle">Berdasarkan jumlah order</div></div></div>
           <div class="card-body"><ul class="analytics-list" id="topAgentsList"><li class="empty">Memuat...</li></ul></div>
         </div>
         <div class="card">
-          <div class="card-header"><div>💰 Agent Pemasukan Tertinggi</h3><div class="card-subtitle">Berdasarkan Convert Nominal</div></div></div>
+          <div class="card-header"><div><h3>💰 Agent Pemasukan Tertinggi</h3><div class="card-subtitle">Berdasarkan Convert Nominal</div></div></div>
           <div class="card-body"><ul class="analytics-list" id="topRevenueAgentsList"><li class="empty">Memuat...</li></ul></div>
         </div>
       </div>
@@ -675,6 +676,7 @@ const CONVERT_NOMINAL_INDEX = 12;
    GLOBAL STATE
 ========================================================= */
 let currentPage = 'dashboard';
+window.currentPage = 'dashboard';
 let isAdminAuthenticated = false;
 let rawData = [], filteredData = [], weeklyData = [], revenueChart = null;
 
@@ -687,9 +689,6 @@ let orderTotal = 0, orderTotalPages = 1;
 let orderMode = 'create', orderEditingRow = null, orderDeleteTarget = null;
 let _searchTimer = null;
 let _allOrdersCache = null; // cache semua order (biar tidak fetch ulang)
-
-// Cache semua order mentah (client-side filter)
-let _allOrdersCache = null;
 
 let agentData = [];
 let agentMode = 'create', agentEditingNama = null;
@@ -830,6 +829,49 @@ function getWeekLabel(periode, kode) {
 }
 
 /* =========================================================
+   NAVIGATION & TOAST
+========================================================= */
+function navigateTo(page) {
+  currentPage = page;
+  window.currentPage = page;
+
+  document.querySelectorAll('.page-content').forEach(el => el.style.display = 'none');
+  const target = document.getElementById('page-' + page);
+  if (target) target.style.display = 'block';
+
+  document.querySelectorAll('.sidebar-link[data-page]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.page === page);
+  });
+
+  const titleMap = {
+    dashboard: '<i class="fas fa-th-large"></i> Dashboard',
+    orders: '<i class="fas fa-shopping-bag"></i> Order',
+    agents: '<i class="fas fa-user-tie"></i> Agent'
+  };
+  const titleEl = document.getElementById('pageTitle');
+  if (titleEl) titleEl.innerHTML = titleMap[page] || 'Dashboard';
+
+  if (page === 'dashboard') loadDashboard();
+  else if (page === 'orders') loadOrdersPage();
+  else if (page === 'agents') loadAgents();
+}
+
+function showToast(title, message, type) {
+  const container = document.getElementById('toastContainer');
+  if (!container) return;
+  const toast = document.createElement('div');
+  toast.className = 'toast ' + (type || 'info');
+  toast.innerHTML = `<strong style="font-size:12px;display:block;margin-bottom:2px;">${escapeHtml(title)}</strong><span style="color:var(--text-secondary);">${escapeHtml(message)}</span>`;
+  container.appendChild(toast);
+  setTimeout(() => {
+    toast.style.opacity = '0';
+    toast.style.transform = 'translateX(30px)';
+    toast.style.transition = 'all .3s';
+    setTimeout(() => toast.remove(), 300);
+  }, 3500);
+}
+
+/* =========================================================
    LOGIN
 ========================================================= */
 function verifyGlobalPassword() {
@@ -952,14 +994,12 @@ function renderWeeklyTable() {
 
 /* =========================================================
    ORDER MODULE — CLIENT-SIDE FILTER + PAGINATION
-   Semua data di-fetch sekali (cache), lalu filter/paginate di client.
 ========================================================= */
 async function loadOrdersPage() {
   const tbody = document.getElementById('ordersTableBody');
   if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="empty"><div class="spinner"></div>Memuat data...</td></tr>';
 
   try {
-    // Ambil SEMUA data sekali (loop per 100), simpan di cache
     if (!_allOrdersCache) {
       _allOrdersCache = [];
       const seen = new Set();
@@ -994,7 +1034,6 @@ async function loadOrdersPage() {
     // ---- FILTER CLIENT-SIDE ----
     let rows = _allOrdersCache.slice();
 
-    // Search
     const q = orderSearchQ.trim().toLowerCase();
     if (q) {
       rows = rows.filter(item => {
@@ -1004,68 +1043,6 @@ async function loadOrdersPage() {
       });
     }
 
-    // Filter Week (label gabungan: "Periode — Kode")
-    if (orderWeekFilter) {
-      rows = rows.filter(item => {
-        const r = item.raw || [];
-        const p = String(r[18] || '').trim();
-        const k = String(r[20] || '').trim();
-        let label = '';
-        if (p && k) label = p + ' — ' + k;
-        else if (p) label = p;
-        else label = k;
-        return label === orderWeekFilter;
-      });
-    }
-
-    // Filter Agent
-    if (orderAgentFilter) {
-      rows = rows.filter(item => 
-        String(item.raw && item.raw[8] || '').trim().toLowerCase() === orderAgentFilter.toLowerCase()
-      );
-    }
-
-    // Sort
-    rows.sort((a, b) => {
-      const ra = a.raw || [], rb = b.raw || [];
-      if (orderSortBy === 'nominalHigh') return parseNominalClient(rb[CONVERT_NOMINAL_INDEX]) - parseNominalClient(ra[CONVERT_NOMINAL_INDEX]);
-      if (orderSortBy === 'nominalLow') return parseNominalClient(ra[CONVERT_NOMINAL_INDEX]) - parseNominalClient(rb[CONVERT_NOMINAL_INDEX]);
-      if (orderSortBy === 'oldest') return (a.rowNumber || 0) - (b.rowNumber || 0);
-      return (b.rowNumber || 0) - (a.rowNumber || 0);
-    });
-
-    orderTotal = rows.length;
-    orderTotalPages = Math.max(1, Math.ceil(orderTotal / orderPageSize));
-    if (orderPage > orderTotalPages) orderPage = orderTotalPages;
-    if (orderPage < 1) orderPage = 1;
-
-    const start = (orderPage - 1) * orderPageSize;
-    orderRows = rows.slice(start, start + orderPageSize);
-
-    renderOrdersTable();
-    populateOrderFilters();
-
-  } catch (err) {
-    console.error(err);
-    if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="empty">Gagal: ' + escapeHtml(err.message) + '</td></tr>';
-    showToast('Gagal', err.message, 'error');
-  }
-}
-
-    // === FILTER CLIENT-SIDE ===
-    let rows = _allOrdersCache.slice();
-
-    // Search
-    const q = orderSearchQ.trim().toLowerCase();
-    if (q) {
-      rows = rows.filter(item => {
-        const r = item.raw || [];
-        return [r[3], r[4], r[8], r[5], r[21], r[20], r[18], r[1]]
-          .map(v => String(v || '').toLowerCase()).join(' ').includes(q);
-      });
-    }
-
-    // Filter Kode Minggu (label gabungan Periode — Kode)
     if (orderWeekFilter) {
       rows = rows.filter(item => {
         const r = item.raw || [];
@@ -1073,14 +1050,12 @@ async function loadOrdersPage() {
       });
     }
 
-    // Filter Agent
     if (orderAgentFilter) {
       rows = rows.filter(item =>
         String(item.raw && item.raw[8] || '').trim().toLowerCase() === orderAgentFilter.toLowerCase()
       );
     }
 
-    // Sort
     rows.sort((a, b) => {
       const ra = a.raw || [], rb = b.raw || [];
       if (orderSortBy === 'nominalHigh') return parseNominalClient(rb[CONVERT_NOMINAL_INDEX]) - parseNominalClient(ra[CONVERT_NOMINAL_INDEX]);
@@ -1089,7 +1064,6 @@ async function loadOrdersPage() {
       return (b.rowNumber || 0) - (a.rowNumber || 0);
     });
 
-    // Pagination client-side
     orderTotal = rows.length;
     orderTotalPages = Math.max(1, Math.ceil(orderTotal / orderPageSize));
     if (orderPage > orderTotalPages) orderPage = orderTotalPages;
@@ -1114,7 +1088,6 @@ function populateOrderFilters() {
 
   if (!_allOrdersCache) return;
 
-  // === FILTER KODE MINGGU ===
   if (weekSelect) {
     const weekMap = new Map();
 
@@ -1134,7 +1107,6 @@ function populateOrderFilters() {
       }
     });
 
-    // Urutkan: Kode Minggu (A=1, B=2, ... Z=26) → Periode
     const sortedWeeks = Array.from(weekMap.values()).sort((a, b) => {
       if (a.sortKey !== b.sortKey) return a.sortKey - b.sortKey;
       return a.sortText.localeCompare(b.sortText);
@@ -1152,7 +1124,6 @@ function populateOrderFilters() {
     if (!validLabels.has(cur)) orderWeekFilter = '';
   }
 
-  // === FILTER AGENT ===
   if (agentSelect) {
     const agents = new Set();
     _allOrdersCache.forEach(item => {
@@ -1174,7 +1145,7 @@ function populateOrderFilters() {
 function reloadOrdersPage() {
   orderPage = 1;
   orderSearchQ = ''; orderWeekFilter = ''; orderAgentFilter = ''; orderSortBy = 'newest';
-  _allOrdersCache = null; // reset cache
+  _allOrdersCache = null;
   const s = document.getElementById('orderSearch'); if (s) s.value = '';
   const w = document.getElementById('orderWeekFilter'); if (w) w.value = '';
   const a = document.getElementById('orderAgentFilter'); if (a) a.value = '';
@@ -1311,21 +1282,25 @@ function gotoOrderPage(p) {
    ORDER MODULE — FORM & CRUD
 ========================================================= */
 function openOrderModal(mode, rowNumber) {
-  orderMode = 'update'; 
-  orderEditingRow = rowNumber;
-  
+  orderMode = mode;
+  orderEditingRow = rowNumber || null;
+
   const titleEl = document.getElementById('orderModalTitle');
   const errorEl = document.getElementById('orderFormError');
   errorEl.classList.remove('active'); errorEl.textContent = '';
 
-  const item = orderRows.find(r => Number(r.rowNumber) === Number(rowNumber));
-  if (!item) { showToast('Gagal', 'Data order tidak ditemukan.', 'error'); return; }
-
-  titleEl.textContent = 'Edit Order #' + rowNumber;
-  const raw = item.raw || [];
-
-  document.getElementById('fieldNominal').value = raw[1] || ''; 
-  document.getElementById('fieldAgent').value = raw[8] || '';   
+  if (mode === 'create') {
+    titleEl.textContent = 'Order Baru';
+    document.getElementById('fieldNominal').value = '';
+    document.getElementById('fieldAgent').value = '';
+  } else {
+    const item = orderRows.find(r => Number(r.rowNumber) === Number(rowNumber));
+    if (!item) { showToast('Gagal', 'Data order tidak ditemukan.', 'error'); return; }
+    titleEl.textContent = 'Edit Order #' + rowNumber;
+    const raw = item.raw || [];
+    document.getElementById('fieldNominal').value = raw[1] || '';
+    document.getElementById('fieldAgent').value = raw[8] || '';
+  }
 
   document.getElementById('orderModalOverlay').classList.add('active');
 }
@@ -1351,13 +1326,16 @@ function submitOrderForm() {
   const originalHTML = submitBtn.innerHTML;
   submitBtn.disabled = true; submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Menyimpan...';
 
-  apiPostMain('update', { rowNumber: orderEditingRow, data: data })
+  const action = orderMode === 'create' ? 'create' : 'update';
+  const payload = orderMode === 'create' ? { data: data } : { rowNumber: orderEditingRow, data: data };
+
+  apiPostMain(action, payload)
     .then(function (res) {
       if (res && res.error) throw new Error(res.error);
       if (!res || !res.success) throw new Error('Gagal menyimpan.');
-      showToast('Berhasil', 'Biaya & Agent diperbarui.', 'success');
+      showToast('Berhasil', 'Order disimpan.', 'success');
       closeOrderModal(); 
-      _allOrdersCache = null; // reset cache
+      _allOrdersCache = null;
       loadOrdersPage(); 
     })
     .catch(function (err) {
@@ -1418,7 +1396,7 @@ function confirmDelete() {
       if (!res || !res.success) throw new Error('Gagal menghapus.');
       showToast('Berhasil', 'Order dihapus.', 'success');
       closeConfirmModal(); 
-      _allOrdersCache = null; // reset cache
+      _allOrdersCache = null;
       loadOrdersPage();
     })
     .catch(function (err) { 
@@ -1430,13 +1408,12 @@ function confirmDelete() {
 }
 
 /* =========================================================
-   DOWNLOAD ORDERS — EXCEL & PDF (dari cache terfilter)
+   DOWNLOAD ORDERS — EXCEL & PDF
 ========================================================= */
 function getFilteredOrdersForExport() {
   if (!_allOrdersCache) return [];
   let rows = _allOrdersCache.slice();
 
-  // Search
   const q = orderSearchQ.trim().toLowerCase();
   if (q) {
     rows = rows.filter(item => {
@@ -1446,7 +1423,6 @@ function getFilteredOrdersForExport() {
     });
   }
 
-  // Filter Kode Minggu
   if (orderWeekFilter) {
     rows = rows.filter(item => {
       const r = item.raw || [];
@@ -1454,14 +1430,12 @@ function getFilteredOrdersForExport() {
     });
   }
 
-  // Filter Agent
   if (orderAgentFilter) {
     rows = rows.filter(item =>
       String(item.raw && item.raw[8] || '').trim().toLowerCase() === orderAgentFilter.toLowerCase()
     );
   }
 
-  // Sort
   rows.sort((a, b) => {
     const ra = a.raw || [], rb = b.raw || [];
     if (orderSortBy === 'nominalHigh') return parseNominalClient(rb[CONVERT_NOMINAL_INDEX]) - parseNominalClient(ra[CONVERT_NOMINAL_INDEX]);
@@ -1601,11 +1575,11 @@ function renderAgents() {
   const searchVal = searchEl ? searchEl.value.toLowerCase() : '';
 
   let filtered = agentData.filter(a => 
-    a.nama.toLowerCase().includes(searchVal) || 
-    a.wa.toLowerCase().includes(searchVal)
+    (a.nama || '').toLowerCase().includes(searchVal) || 
+    (a.wa || '').toLowerCase().includes(searchVal)
   );
   
-  filtered.sort((a, b) => a.nama.localeCompare(b.nama));
+  filtered.sort((a, b) => (a.nama || '').localeCompare(b.nama || ''));
 
   const total = filtered.length;
   const totalPages = Math.ceil(total / agentPageSize) || 1;
@@ -1622,9 +1596,9 @@ function renderAgents() {
     html = `<div style="padding:20px;text-align:center;color:var(--text-muted);">Agent tidak ditemukan.</div>`;
   } else {
     sliced.forEach(agent => {
-      const initial = agent.nama.substring(0, 2).toUpperCase();
+      const initial = (agent.nama || '?').substring(0, 2).toUpperCase();
       const isChecked = agent.status === 'Aktif';
-      let statusLabel = agent.status;
+      let statusLabel = agent.status || 'Nonaktif';
       let statusClass = isChecked ? 'on' : (agent.status === 'Inaktif' ? 'off' : 'non');
 
       html += `
@@ -1632,8 +1606,8 @@ function renderAgents() {
           <div class="list-left">
             <div class="list-avatar">${initial}</div>
             <div>
-              <div class="list-nm">${escapeHtml(agent.nama)}</div>
-              <div class="list-wa"><i class="fab fa-whatsapp" style="font-size:10px;"></i> +${escapeHtml(agent.wa)}</div>
+              <div class="list-nm">${escapeHtml(agent.nama || '')}</div>
+              <div class="list-wa"><i class="fab fa-whatsapp" style="font-size:10px;"></i> +${escapeHtml(agent.wa || '')}</div>
             </div>
           </div>
           <div class="list-right">
@@ -1707,9 +1681,9 @@ function openAgentModal(mode, namaAgent) {
     titleEl.textContent = 'Edit Agent';
     const agent = agentData.find(a => a.nama === namaAgent);
     if (agent) {
-      document.getElementById('a_fieldNama').value = agent.nama;
-      document.getElementById('a_fieldWA').value = agent.wa;
-      document.getElementById('a_fieldArea').value = agent.area;
+      document.getElementById('a_fieldNama').value = agent.nama || '';
+      document.getElementById('a_fieldWA').value = agent.wa || '';
+      document.getElementById('a_fieldArea').value = agent.area || '';
     }
   }
 
@@ -1913,7 +1887,7 @@ function renderInvoices() {
         
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 12px;">
           <div class="inv-detail">Penghasilan: ${formatRupiah(item.totalBersih)}</div>
-          <button class="btn btn-primary btn-sm" onclick="downloadInvoice('${escapeHtml(item.nama)}', '${escapeHtml(periode)}', ${item.totalBersih}, ${totalAdmin}, '${idKirim}')">
+          <button class="btn btn-primary btn-sm" onclick="downloadInvoice('${escapeHtml(item.nama)}', '${escapeHtml(periode)}', ${item.totalBersih}, ${totalAdmin})">
             <i class="fas fa-download"></i> Invoice
           </button>
         </div>
@@ -1955,7 +1929,7 @@ function gotoInvoicePage(p) {
 }
 
 /* =========================================================
-   UPDATE STATUS INVOICE (KIRIM & BAYAR)
+   UPDATE STATUS INVOICE
 ========================================================= */
 function onKirimCheckboxChange(namaAgent, periode, checkboxEl) {
   const isChecked = checkboxEl.checked;
@@ -2001,7 +1975,7 @@ function updateInvoiceStatus(namaAgent, periode, type, isChecked, nominalDibayar
 }
 
 /* =========================================================
-   MODAL PEMBAYARAN (nominal berbeda)
+   MODAL PEMBAYARAN
 ========================================================= */
 function onBayarCheckboxChange(namaAgent, periode, checkboxEl, totalTagihan) {
   if (!checkboxEl.checked) {
@@ -2131,204 +2105,123 @@ async function drawInvoiceCanvas(namaAgent, periode, totalBersih, totalAdmin) {
   ctx.fillStyle = '#475569';
   ctx.textAlign = 'left';
   ctx.font = '16px Inter, Arial, sans-serif';
-
-  let y = 250;
-  ctx.fillText('Nama Agent', 50, y);
-  ctx.fillStyle = '#0f172a'; ctx.font = 'bold 18px Inter, Arial, sans-serif';
-  ctx.fillText(namaAgent, 200, y);
-
-  y += 40;
-  ctx.fillStyle = '#475569'; ctx.font = '16px Inter, Arial, sans-serif';
-  ctx.fillText('Periode', 50, y);
-  ctx.fillStyle = '#0f172a'; ctx.font = 'bold 18px Inter, Arial, sans-serif';
-  ctx.fillText(periode, 200, y);
-
-  y += 60;
-  ctx.fillStyle = '#475569'; ctx.font = '16px Inter, Arial, sans-serif';
-  ctx.fillText('Total Penghasilan', 50, y);
-  ctx.fillStyle = '#0f172a'; ctx.font = 'bold 18px Inter, Arial, sans-serif';
-  ctx.fillText(formatRupiah(totalBersih), 200, y);
-
-  y += 40;
-  ctx.fillStyle = '#475569'; ctx.font = '16px Inter, Arial, sans-serif';
-  ctx.fillText('Admin (10%)', 50, y);
-  ctx.fillStyle = '#0f172a'; ctx.font = 'bold 18px Inter, Arial, sans-serif';
-  ctx.fillText(formatRupiah(totalAdmin), 200, y);
-
-  y += 80;
-  ctx.fillStyle = '#ecfdf5';
-  ctx.fillRect(50, y, 500, 80);
-  ctx.fillStyle = '#10b981';
-  ctx.font = 'bold 16px Inter, Arial, sans-serif';
-  ctx.fillText('TOTAL TAGIHAN', 70, y + 30);
-  ctx.font = 'bold 32px Inter, Arial, sans-serif';
-  ctx.fillText(formatRupiah(totalAdmin), 70, y + 60);
-
-  y += 100;
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillRect(50, y, 500, 380);
-  ctx.strokeStyle = '#0f766e';
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 4]);
-  ctx.strokeRect(50, y, 500, 380);
-  ctx.setLineDash([]);
-
-  ctx.fillStyle = '#0f766e';
+  ctx.fillText('Agent:', 50, 240);
+  ctx.fillStyle = '#0f172a';
   ctx.font = 'bold 18px Inter, Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('SCAN UNTUK BAYAR (QRIS)', 300, y + 35);
-
-  try {
-    const qrisImg = await preloadQrisImage();
-    const maxSize = 420;
-    const ratio = Math.min(maxSize / qrisImg.width, maxSize / qrisImg.height);
-    const drawW = qrisImg.width * ratio;
-    const drawH = qrisImg.height * ratio;
-    const drawX = (600 - drawW) / 2;
-    const drawY = y + 55;
-
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(qrisImg, drawX, drawY, drawW, drawH);
-    ctx.imageSmoothingEnabled = true;
-  } catch (err) {
-    ctx.fillStyle = '#ef4444';
-    ctx.font = '14px Inter, Arial, sans-serif';
-    ctx.fillText('Gambar QRIS tidak ditemukan', 300, y + 180);
-    ctx.font = '12px Inter, Arial, sans-serif';
-    ctx.fillText('Pastikan file qrisuruhboy.png ada di root repository.', 300, y + 205);
-    console.warn(err);
-  }
+  ctx.fillText(namaAgent, 150, 240);
 
   ctx.fillStyle = '#475569';
-  ctx.font = '13px Inter, Arial, sans-serif';
-  ctx.fillText('Atas nama: SuruhBoy HQ', 300, y + 355);
+  ctx.font = '16px Inter, Arial, sans-serif';
+  ctx.fillText('Periode:', 50, 275);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 16px Inter, Arial, sans-serif';
+  ctx.fillText(periode, 150, 275);
 
+  // Box total penghasilan
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(50, 310, 500, 120);
+  ctx.fillStyle = '#0f766e';
+  ctx.font = 'bold 14px Inter, Arial, sans-serif';
+  ctx.fillText('TOTAL PENGHASILAN', 70, 345);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 26px Inter, Arial, sans-serif';
+  ctx.fillText(formatRupiah(totalBersih), 70, 380);
+
+  ctx.fillStyle = '#4f46e5';
+  ctx.font = 'bold 14px Inter, Arial, sans-serif';
+  ctx.fillText('TAGIHAN ADMIN (10%)', 70, 415);
+
+  // Box tagihan
+  ctx.fillStyle = '#eef2ff';
+  ctx.fillRect(50, 450, 500, 100);
+  ctx.fillStyle = '#3730a3';
+  ctx.font = 'bold 14px Inter, Arial, sans-serif';
+  ctx.fillText('JUMLAH YANG HARUS DIBAYAR', 70, 485);
+  ctx.fillStyle = '#4f46e5';
+  ctx.font = 'bold 32px Inter, Arial, sans-serif';
+  ctx.fillText(formatRupiah(totalAdmin), 70, 525);
+
+  // QRIS
+  try {
+    const qrisImg = await preloadQrisImage();
+    const qrSize = 260;
+    const qrX = (600 - qrSize) / 2;
+    const qrY = 590;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(qrX - 10, qrY - 10, qrSize + 20, qrSize + 20);
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(qrX - 10, qrY - 10, qrSize + 20, qrSize + 20);
+    ctx.drawImage(qrisImg, qrX, qrY, qrSize, qrSize);
+  } catch (e) {
+    ctx.fillStyle = '#ef4444';
+    ctx.font = '14px Inter, Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('QRIS tidak tersedia', 300, 650);
+  }
+
+  // Footer
   ctx.fillStyle = '#94a3b8';
   ctx.font = '12px Inter, Arial, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('Terima kasih telah bekerja sama.', 300, 980);
-  ctx.fillText('SuruhBoy HQ', 300, 1000);
+  ctx.fillText('Terima kasih telah bekerja sama dengan SuruhBoy HQ', 300, 900);
+  ctx.fillText('Dicetak: ' + new Date().toLocaleDateString('id-ID'), 300, 925);
 
   return canvas;
 }
 
-function triggerDownload(canvas, filename) {
-  const dataUrl = canvas.toDataURL('image/png');
-  const link = document.createElement('a');
-  link.download = filename;
-  link.href = dataUrl;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-}
-
-async function downloadInvoice(namaAgent, periode, totalBersih, totalAdmin, checkboxId) {
+async function downloadInvoice(namaAgent, periode, totalBersih, totalAdmin) {
   try {
+    showToast('Info', 'Menyiapkan invoice...', 'info');
     const canvas = await drawInvoiceCanvas(namaAgent, periode, totalBersih, totalAdmin);
-    const filename = `Invoice_${namaAgent.replace(/\s+/g, '_')}_${periode.replace(/\s+/g, '_')}.png`;
-    triggerDownload(canvas, filename);
-    showToast('Berhasil', 'Invoice berhasil diunduh.', 'success');
-
-    const chk = document.getElementById(checkboxId);
-    if (chk && !chk.checked) {
-      chk.checked = true;
-      updateInvoiceStatus(namaAgent, periode, 'kirim', true).catch(function () {
-        if (chk) chk.checked = false;
-      });
-    }
+    const link = document.createElement('a');
+    link.download = `Invoice_${namaAgent.replace(/\s+/g, '_')}_${periode.replace(/\s+/g, '_')}.png`;
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+    showToast('Berhasil', 'Invoice diunduh.', 'success');
   } catch (err) {
-    showToast('Gagal', err.message || 'Gagal membuat invoice.', 'error');
+    console.error(err);
+    showToast('Gagal', err.message, 'error');
   }
 }
 
-/* =========================================================
-   DOWNLOAD SEMUA INVOICE
-========================================================= */
 async function downloadAllInvoices() {
+  if (!invoiceRawData.length) return;
   const periode = document.getElementById('inv-periode-filter').value;
-  if (!periode) { showToast('Gagal', 'Pilih periode terlebih dahulu.', 'error'); return; }
-  if (!invoiceRawData.length) { showToast('Gagal', 'Tidak ada data invoice.', 'error'); return; }
+  if (!periode) return;
 
   const btn = document.getElementById('btnDownloadAll');
   const orig = btn.innerHTML;
   btn.disabled = true;
   btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Memproses...';
 
-  try { await preloadQrisImage(); } catch (e) { console.warn(e); }
-
-  const list = invoiceRawData.slice();
-  let sukses = 0;
-
-  for (let i = 0; i < list.length; i++) {
-    const item = list[i];
-    btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> ${i + 1}/${list.length}`;
-
-    try {
+  try {
+    for (let i = 0; i < invoiceRawData.length; i++) {
+      const item = invoiceRawData[i];
       const totalAdmin = item.totalBersih * 0.10;
       const canvas = await drawInvoiceCanvas(item.nama, periode, item.totalBersih, totalAdmin);
-      const filename = `Invoice_${item.nama.replace(/\s+/g, '_')}_${periode.replace(/\s+/g, '_')}.png`;
-      triggerDownload(canvas, filename);
-      sukses++;
-
-      if (item.statusKirim !== 'Sudah') {
-        try { await updateInvoiceStatus(item.nama, periode, 'kirim', true); } catch (_) {}
-      }
-    } catch (err) {
-      console.error('Gagal generate invoice untuk', item.nama, err);
+      const link = document.createElement('a');
+      link.download = `Invoice_${item.nama.replace(/\s+/g, '_')}_${periode.replace(/\s+/g, '_')}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+      await new Promise(r => setTimeout(r, 300));
     }
-
-    await new Promise(r => setTimeout(r, 350));
+    showToast('Berhasil', `${invoiceRawData.length} invoice diunduh.`, 'success');
+  } catch (err) {
+    console.error(err);
+    showToast('Gagal', err.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = orig;
   }
-
-  btn.disabled = false;
-  btn.innerHTML = orig;
-  showToast('Berhasil', `${sukses} invoice diunduh.`, 'success');
 }
 
 /* =========================================================
-   NAVIGATION
+   INISIALISASI
 ========================================================= */
-function navigateTo(page) {
-  window.currentPage = page;
-  
-  document.querySelectorAll('.sidebar-link').forEach(l => l.classList.remove('active'));
-  const active = document.querySelector(`.sidebar-link[data-page="${page}"]`); if (active) active.classList.add('active');
-  document.querySelectorAll('.page-content').forEach(el => el.style.display = 'none');
-  const target = document.getElementById('page-' + page); if (target) target.style.display = 'block';
-  
-  const titles = { 
-    dashboard: '<i class="fas fa-th-large"></i> Dashboard', 
-    orders: '<i class="fas fa-shopping-bag"></i> Order',
-    agents: '<i class="fas fa-user-tie"></i> Agent',
-    recruitment: '<i class="fas fa-user-plus"></i> Rekrutmen',
-    settings: '<i class="fas fa-gear"></i> Pengaturan'
-  };
-  
-  document.getElementById('pageTitle').innerHTML = titles[page] || page;
-  
-  if (page === 'orders') loadOrdersPage();
-  if (page === 'dashboard') loadDashboard();
-  if (page === 'agents') loadAgents();
-}
-
-/* =========================================================
-   TOAST & UTILS
-========================================================= */
-function showToast(title, message, type = 'info') {
-  const container = document.getElementById('toastContainer');
-  const toast = document.createElement('div'); toast.className = 'toast ' + type;
-  toast.innerHTML = `<strong>${escapeHtml(title)}</strong><div style="margin-top:3px;color:var(--text-secondary);">${escapeHtml(message)}</div>`;
-  container.appendChild(toast); setTimeout(() => toast.remove(), 4000);
-}
-
-document.addEventListener('click', function (e) {
-  if (e.target.id === 'orderModalOverlay') closeOrderModal();
-  if (e.target.id === 'confirmModalOverlay') closeConfirmModal();
-  if (e.target.id === 'agentModalOverlay') closeAgentModal();
-  if (e.target.id === 'payModalOverlay') closePayModal();
-});
-document.addEventListener('keydown', function (e) {
-  if (e.key === 'Escape') { closeOrderModal(); closeConfirmModal(); closeAgentModal(); closePayModal(); }
+window.addEventListener('DOMContentLoaded', function () {
+  const input = document.getElementById('globalPasswordInput');
+  if (input) input.focus();
 });
 </script>
 </body>
