@@ -1573,7 +1573,7 @@ function getOrderExportRows(list) {
       'Periode Minggu': String(raw[18] || '-'),
       'Kode Minggu': String(raw[20] || '-'),
       'Order ID': String(raw[21] || '-'),
-      'Convert Nominal': (raw[CONVERT_NOMINAL_INDEX] !== undefined && raw[CONVERT_NOMINAL_INDEX] !== '') ? parseNominalClient(raw[CONVERT_NOMINAL_INDEX]) : 0
+      'Convert Nominal': (raw[13] !== undefined && raw[13] !== '') ? parseNominalClient(raw[13]) : 0
     };
   });
 }
