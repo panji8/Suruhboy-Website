@@ -983,32 +983,83 @@ function populateOrderFilters() {
   const weekSelect = document.getElementById('orderWeekFilter');
   const agentSelect = document.getElementById('orderAgentFilter');
 
-  // Gabungkan sumber data: dari rawData (dashboard) + orderRows (halaman aktif)
+  // Sumber data: dashboard (rawData) + halaman aktif (orderRows)
   const source = (rawData && rawData.length) ? rawData : [];
   const fromRows = (orderRows || []).map(r => ({
-    week: r.raw ? r.raw[20] : '',
-    agent: r.raw ? r.raw[8] : ''
+    periode: r.raw ? r.raw[18] : '',   // Periode Minggu
+    kode:    r.raw ? r.raw[20] : '',   // Kode Minggu
+    agent:   r.raw ? r.raw[8]  : ''
   }));
 
+  // === FILTER KODE MINGGU ===
+  // Ambil gabungan dari "Periode Minggu" (raw[18]) + "Kode Minggu" (raw[20])
   if (weekSelect) {
-    const weeks = new Set();
-    source.forEach(row => { const k = String(row.week || '').trim(); if (k) weeks.add(k); });
-    fromRows.forEach(row => { const k = String(row.week || '').trim(); if (k) weeks.add(k); });
+    const weekMap = new Map(); // key: string yang ditampilkan, value: data untuk sorting
+
+    function addWeek(periode, kode) {
+      const p = String(periode || '').trim();
+      const k = String(kode || '').trim();
+      if (!p && !k) return;
+
+      // Tampilan: "Periode — Kode" kalau keduanya ada
+      // Contoh: "15 Nov - 21 Nov — XX"
+      let label = '';
+      if (p && k) label = p + ' — ' + k;
+      else if (p) label = p;
+      else label = k;
+
+      if (!weekMap.has(label)) {
+        weekMap.set(label, {
+          label: label,
+          periode: p,
+          kode: k,
+          // Nomor urut untuk sorting: pakai weekHelperToNumber dari kode,
+          // jika kosong fallback ke string periode
+          sortKey: k ? weekHelperToNumber(k) : 0,
+          sortText: p.toLowerCase()
+        });
+      }
+    }
+
+    // Sumber 1: dari dashboard (rawData)
+    source.forEach(row => {
+      addWeek(row.week, row.weekHelperA);
+    });
+
+    // Sumber 2: dari halaman aktif (orderRows)
+    fromRows.forEach(r => {
+      addWeek(r.periode, r.kode);
+    });
+
+    // Sort: mula-mula pakai sortKey (A=1, B=2, ... Z=26), jika sama pakai periode
+    const sortedWeeks = Array.from(weekMap.values()).sort((a, b) => {
+      if (a.sortKey !== b.sortKey) return a.sortKey - b.sortKey;
+      return a.sortText.localeCompare(b.sortText);
+    });
+
     const cur = weekSelect.value;
     let html = '<option value="">Semua Kode Minggu</option>';
-    Array.from(weeks).sort().forEach(w => { html += `<option value="${escapeHtml(w)}">${escapeHtml(w)}</option>`; });
+    sortedWeeks.forEach(item => {
+      html += `<option value="${escapeHtml(item.label)}">${escapeHtml(item.label)}</option>`;
+    });
     weekSelect.innerHTML = html;
-    weekSelect.value = weeks.has(cur) ? cur : '';
-    if (!weeks.has(cur)) orderWeekFilter = '';
+
+    // Set nilai lama kalau masih ada
+    const validLabels = new Set(sortedWeeks.map(x => x.label));
+    weekSelect.value = validLabels.has(cur) ? cur : '';
+    if (!validLabels.has(cur)) orderWeekFilter = '';
   }
 
+  // === FILTER AGENT ===
   if (agentSelect) {
     const agents = new Set();
     source.forEach(row => { const a = String(row.agent || '').trim(); if (a) agents.add(a); });
     fromRows.forEach(row => { const a = String(row.agent || '').trim(); if (a) agents.add(a); });
     const cur = agentSelect.value;
     let html = '<option value="">Semua Agent</option>';
-    Array.from(agents).sort().forEach(a => { html += `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`; });
+    Array.from(agents).sort().forEach(a => {
+      html += `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`;
+    });
     agentSelect.innerHTML = html;
     agentSelect.value = agents.has(cur) ? cur : '';
     if (!agents.has(cur)) orderAgentFilter = '';
