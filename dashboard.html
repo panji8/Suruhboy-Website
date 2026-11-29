@@ -407,7 +407,7 @@ tbody tr:hover{background:#f8fafc}
     <!-- ORDERS -->
     <div id="page-orders" class="page-content" style="display:none;">
       <div class="dashboard-toolbar">
-        <div><div class="dashboard-description">Daftar order — pilih ukuran halaman 10/15/20/50</div></div>
+        <div><div class="dashboard-description">Daftar order — server-side pagination (10/15/20/50)</div></div>
         <div class="filter-area">
           <button class="btn btn-success btn-sm" disabled title="Fitur Tambah dinonaktifkan"><i class="fas fa-plus"></i> Order Baru</button>
           <button class="btn btn-primary btn-sm" onclick="reloadOrdersPage()"><i class="fas fa-sync"></i> Refresh</button>
@@ -682,13 +682,12 @@ let isAdminAuthenticated = false;
 let rawData = [], filteredData = [], weeklyData = [], revenueChart = null;
 
 // === ORDER STATE ===
-let allOrdersRaw = [];
+let allOrdersRaw = [];       // hanya dipakai untuk dropdown filter & export sementara
 let orderPage = 1, orderPageSize = 10;
 let orderSearchQ = '', orderSortBy = 'newest';
 let orderWeekFilter = '', orderAgentFilter = '';
-let orderRows = [];
+let orderRows = [];          // baris halaman aktif (dari server)
 let orderTotal = 0, orderTotalPages = 1;
-let orderFilteredAll = [];
 let orderMode = 'create', orderEditingRow = null, orderDeleteTarget = null;
 let _searchTimer = null;
 
@@ -943,48 +942,35 @@ function renderWeeklyTable() {
 }
 
 /* =========================================================
-   ORDER MODULE — FULL CLIENT-SIDE (LOOP FETCH SEMUA DATA)
+   ORDER MODULE — SERVER-SIDE PAGINATION
+   (load hanya halaman aktif, tidak load all data)
 ========================================================= */
 async function loadOrdersPage() {
   const tbody = document.getElementById('ordersTableBody');
-  if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="empty"><div class="spinner"></div>Memuat semua data...</td></tr>';
+  if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="empty"><div class="spinner"></div>Memuat halaman ' + orderPage + '...</td></tr>';
 
   try {
-    allOrdersRaw = [];
-    let currentPage = 1;
-    const batchSize = 100;
-    let hasMore = true;
+    const res = await apiGetMain('ordersPage', {
+      page: orderPage,
+      pageSize: orderPageSize,
+      search: orderSearchQ,
+      sortBy: orderSortBy,
+      weekFilter: orderWeekFilter,    // dikirim ke backend (jika support)
+      agentFilter: orderAgentFilter   // dikirim ke backend (jika support)
+    });
 
-    while (hasMore) {
-      if (tbody) tbody.innerHTML = `<tr><td colspan="12" class="empty"><div class="spinner"></div>Memuat data... (${allOrdersRaw.length} terbaca)</td></tr>`;
+    if (res && res.error) throw new Error(res.error);
+    if (!res || !res.success) throw new Error('Response tidak valid.');
 
-      const res = await apiGetMain('ordersPage', {
-        page: currentPage,
-        pageSize: batchSize,
-        search: '',
-        sortBy: 'newest'
-      });
+    orderRows = res.rows || [];
+    orderPage = res.page || orderPage;
+    orderTotal = res.total || 0;
+    orderTotalPages = res.totalPages || 1;
 
-      if (res && res.error) throw new Error(res.error);
-      if (!res || !res.success) throw new Error('Response tidak valid.');
+    renderOrdersTable();
 
-      const rows = res.rows || [];
-      if (rows.length > 0) allOrdersRaw = allOrdersRaw.concat(rows);
-
-      if (rows.length < batchSize) hasMore = false;
-      else currentPage++;
-
-      if (currentPage > 200) hasMore = false; // safety
-    }
-
-    if (!allOrdersRaw.length) {
-      if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="empty">Belum ada order.</td></tr>';
-      return;
-    }
-
-    showToast('Sukses', `Berhasil memuat ${allOrdersRaw.length} data.`, 'success');
+    // Isi dropdown filter dari data halaman aktif + data dashboard (jika ada)
     populateOrderFilters();
-    applyOrderFiltersAndRender();
 
   } catch (err) {
     console.error(err);
@@ -997,69 +983,36 @@ function populateOrderFilters() {
   const weekSelect = document.getElementById('orderWeekFilter');
   const agentSelect = document.getElementById('orderAgentFilter');
 
+  // Gabungkan sumber data: dari rawData (dashboard) + orderRows (halaman aktif)
+  const source = (rawData && rawData.length) ? rawData : [];
+  const fromRows = (orderRows || []).map(r => ({
+    week: r.raw ? r.raw[20] : '',
+    agent: r.raw ? r.raw[8] : ''
+  }));
+
   if (weekSelect) {
     const weeks = new Set();
-    allOrdersRaw.forEach(item => {
-      const kode = String(item.raw && item.raw[20] || '').trim();
-      if (kode) weeks.add(kode);
-    });
-    const currentVal = orderWeekFilter || weekSelect.value;
+    source.forEach(row => { const k = String(row.week || '').trim(); if (k) weeks.add(k); });
+    fromRows.forEach(row => { const k = String(row.week || '').trim(); if (k) weeks.add(k); });
+    const cur = weekSelect.value;
     let html = '<option value="">Semua Kode Minggu</option>';
-    Array.from(weeks).sort().forEach(w => {
-      html += `<option value="${escapeHtml(w)}">${escapeHtml(w)}</option>`;
-    });
+    Array.from(weeks).sort().forEach(w => { html += `<option value="${escapeHtml(w)}">${escapeHtml(w)}</option>`; });
     weekSelect.innerHTML = html;
-    weekSelect.value = weeks.has(currentVal) ? currentVal : '';
-    if (!weeks.has(currentVal)) orderWeekFilter = '';
+    weekSelect.value = weeks.has(cur) ? cur : '';
+    if (!weeks.has(cur)) orderWeekFilter = '';
   }
 
   if (agentSelect) {
     const agents = new Set();
-    allOrdersRaw.forEach(item => {
-      const a = String(item.raw && item.raw[8] || '').trim();
-      if (a) agents.add(a);
-    });
-    const currentVal = orderAgentFilter || agentSelect.value;
+    source.forEach(row => { const a = String(row.agent || '').trim(); if (a) agents.add(a); });
+    fromRows.forEach(row => { const a = String(row.agent || '').trim(); if (a) agents.add(a); });
+    const cur = agentSelect.value;
     let html = '<option value="">Semua Agent</option>';
-    Array.from(agents).sort().forEach(a => {
-      html += `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`;
-    });
+    Array.from(agents).sort().forEach(a => { html += `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`; });
     agentSelect.innerHTML = html;
-    agentSelect.value = agents.has(currentVal) ? currentVal : '';
-    if (!agents.has(currentVal)) orderAgentFilter = '';
+    agentSelect.value = agents.has(cur) ? cur : '';
+    if (!agents.has(cur)) orderAgentFilter = '';
   }
-}
-
-function getOrderSearchBlob(item) {
-  const r = item.raw || [];
-  return [r[3], r[4], r[8], r[5], r[21], r[20], r[18], r[1]]
-    .map(v => String(v || '').toLowerCase()).join(' ');
-}
-
-function applyOrderFiltersAndRender() {
-  let rows = allOrdersRaw.slice();
-  const q = orderSearchQ.trim().toLowerCase();
-  if (q) rows = rows.filter(item => getOrderSearchBlob(item).indexOf(q) !== -1);
-  if (orderWeekFilter) rows = rows.filter(item => String(item.raw && item.raw[20] || '').trim() === orderWeekFilter);
-  if (orderAgentFilter) rows = rows.filter(item => String(item.raw && item.raw[8] || '').trim().toLowerCase() === orderAgentFilter.toLowerCase());
-
-  rows.sort((a, b) => {
-    const rawA = a.raw || [], rawB = b.raw || [];
-    if (orderSortBy === 'nominalHigh') return parseNominalClient(rawB[CONVERT_NOMINAL_INDEX]) - parseNominalClient(rawA[CONVERT_NOMINAL_INDEX]);
-    if (orderSortBy === 'nominalLow') return parseNominalClient(rawA[CONVERT_NOMINAL_INDEX]) - parseNominalClient(rawB[CONVERT_NOMINAL_INDEX]);
-    if (orderSortBy === 'oldest') return (a.rowNumber || 0) - (b.rowNumber || 0);
-    return (b.rowNumber || 0) - (a.rowNumber || 0);
-  });
-
-  orderFilteredAll = rows;
-  orderTotal = rows.length;
-  orderTotalPages = Math.max(1, Math.ceil(orderTotal / orderPageSize));
-  if (orderPage > orderTotalPages) orderPage = orderTotalPages;
-  if (orderPage < 1) orderPage = 1;
-
-  const start = (orderPage - 1) * orderPageSize;
-  orderRows = rows.slice(start, start + orderPageSize);
-  renderOrdersTable();
 }
 
 function reloadOrdersPage() {
@@ -1078,7 +1031,7 @@ function onOrderSearchInput() {
     const input = document.getElementById('orderSearch');
     orderSearchQ = input ? input.value.trim() : '';
     orderPage = 1;
-    applyOrderFiltersAndRender();
+    loadOrdersPage();
   }, 300);
 }
 
@@ -1086,30 +1039,29 @@ function onOrderSortChange() {
   const sel = document.getElementById('orderSort');
   orderSortBy = sel ? sel.value : 'newest';
   orderPage = 1;
-  applyOrderFiltersAndRender();
+  loadOrdersPage();
 }
 
 function onOrderWeekFilterChange() {
   const sel = document.getElementById('orderWeekFilter');
   orderWeekFilter = sel ? sel.value : '';
   orderPage = 1;
-  applyOrderFiltersAndRender();
+  loadOrdersPage();
 }
 
 function onOrderAgentFilterChange() {
   const sel = document.getElementById('orderAgentFilter');
   orderAgentFilter = sel ? sel.value : '';
   orderPage = 1;
-  applyOrderFiltersAndRender();
+  loadOrdersPage();
 }
 
-// === PAGINATION SIZE ===
 function onOrderPageSizeChange() {
   const sel = document.getElementById('orderPageSizeSelect');
   const newSize = parseInt(sel.value, 10) || 10;
   orderPageSize = newSize;
   orderPage = 1;
-  applyOrderFiltersAndRender();
+  loadOrdersPage();
 }
 
 function renderOrdersTable() {
@@ -1139,7 +1091,7 @@ function renderOrdersTable() {
     const periodeMinggu = String(raw[18] || '');
     const kodeMinggu = String(raw[20] || '');
     const orderId = String(raw[21] || '');
-    const convertNominalRaw = raw[CONVERT_NOMINAL_INDEX];
+    const convertNominalRaw = raw[CONVERT_NOMINAL_INDEX]; // index 12 = kolom ke-13
 
     return `
       <tr>
@@ -1195,9 +1147,7 @@ function renderOrderPagination() {
 function gotoOrderPage(p) {
   if (p < 1 || p > orderTotalPages) return;
   orderPage = p;
-  const start = (orderPage - 1) * orderPageSize;
-  orderRows = orderFilteredAll.slice(start, start + orderPageSize);
-  renderOrdersTable();
+  loadOrdersPage();
 }
 
 /* =========================================================
@@ -1211,7 +1161,7 @@ function openOrderModal(mode, rowNumber) {
   const errorEl = document.getElementById('orderFormError');
   errorEl.classList.remove('active'); errorEl.textContent = '';
 
-  const item = allOrdersRaw.find(r => Number(r.rowNumber) === Number(rowNumber));
+  const item = orderRows.find(r => Number(r.rowNumber) === Number(rowNumber));
   if (!item) { showToast('Gagal', 'Data order tidak ditemukan.', 'error'); return; }
 
   titleEl.textContent = 'Edit Order #' + rowNumber;
@@ -1263,7 +1213,7 @@ function submitOrderForm() {
    HAPUS DENGAN PASSWORD
 ========================================================= */
 function askDeleteOrder(rowNumber) {
-  const item = allOrdersRaw.find(r => Number(r.rowNumber) === Number(rowNumber));
+  const item = orderRows.find(r => Number(r.rowNumber) === Number(rowNumber));
   orderDeleteTarget = rowNumber;
   
   const detail = document.getElementById('confirmDetail');
@@ -1320,10 +1270,36 @@ function confirmDelete() {
 }
 
 /* =========================================================
-   DOWNLOAD ORDERS — EXCEL & PDF (export SEMUA hasil filter)
+   DOWNLOAD ORDERS — EXCEL & PDF
+   Fetch semua hasil filter dulu (loop), baru export
 ========================================================= */
-function getOrderExportRows() {
-  return orderFilteredAll.map(function (item, i) {
+async function fetchAllOrdersForExport() {
+  const all = [];
+  let p = 1;
+  const batch = 100;
+  let hasMore = true;
+
+  while (hasMore) {
+    const res = await apiGetMain('ordersPage', {
+      page: p, pageSize: batch,
+      search: orderSearchQ, sortBy: orderSortBy,
+      weekFilter: orderWeekFilter, agentFilter: orderAgentFilter
+    });
+    if (res && res.error) throw new Error(res.error);
+    if (!res || !res.success) throw new Error('Gagal ambil data export.');
+
+    const rows = res.rows || [];
+    if (rows.length > 0) all.push(...rows);
+    if (rows.length < batch) hasMore = false;
+    else p++;
+    if (p > 200) hasMore = false;
+  }
+
+  return all;
+}
+
+function getOrderExportRows(list) {
+  return list.map(function (item, i) {
     const raw = item.raw || [];
     return {
       No: i + 1,
@@ -1349,11 +1325,13 @@ function buildOrderExportSuffix() {
   return parts.length ? '_' + parts.join('_') : '';
 }
 
-function downloadOrdersExcel() {
-  if (!orderFilteredAll.length) { showToast('Gagal', 'Tidak ada data untuk diunduh.', 'error'); return; }
-
+async function downloadOrdersExcel() {
+  showToast('Info', 'Mengambil semua data untuk export...', 'info');
   try {
-    const data = getOrderExportRows();
+    const list = await fetchAllOrdersForExport();
+    if (!list.length) { showToast('Gagal', 'Tidak ada data untuk diunduh.', 'error'); return; }
+
+    const data = getOrderExportRows(list);
     const ws = XLSX.utils.json_to_sheet(data);
     ws['!cols'] = [
       { wch: 5 }, { wch: 12 }, { wch: 18 }, { wch: 15 }, { wch: 15 },
@@ -1370,14 +1348,16 @@ function downloadOrdersExcel() {
   }
 }
 
-function downloadOrdersPDF() {
-  if (!orderFilteredAll.length) { showToast('Gagal', 'Tidak ada data untuk diunduh.', 'error'); return; }
-
+async function downloadOrdersPDF() {
+  showToast('Info', 'Mengambil semua data untuk export...', 'info');
   try {
+    const list = await fetchAllOrdersForExport();
+    if (!list.length) { showToast('Gagal', 'Tidak ada data untuk diunduh.', 'error'); return; }
+
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
 
-    const data = getOrderExportRows();
+    const data = getOrderExportRows(list);
     const headers = [['No', 'Tanggal', 'Nama CS', 'Nomor HP', 'Agent', 'Deskripsi', 'Biaya', 'Periode', 'Kode Week', 'Order ID', 'Convert Nominal']];
     const body = data.map(r => [
       r.No, r.Tanggal, r['Nama CS'], r['Nomor HP'], r.Agent,
@@ -1397,9 +1377,7 @@ function downloadOrdersPDF() {
     doc.text('Filter: ' + (filterInfo.length ? filterInfo.join(' | ') : 'Semua') + ' | Tanggal cetak: ' + new Date().toLocaleDateString('id-ID'), 14, 22);
 
     doc.autoTable({
-      head: headers,
-      body: body,
-      startY: 28,
+      head: headers, body: body, startY: 28,
       styles: { fontSize: 7, cellPadding: 1.5 },
       headStyles: { fillColor: [79, 70, 229], textColor: 255, fontStyle: 'bold' },
       alternateRowStyles: { fillColor: [248, 250, 252] },
