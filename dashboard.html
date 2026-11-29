@@ -408,7 +408,7 @@ tbody tr:hover{background:#f8fafc}
     <!-- ORDERS -->
     <div id="page-orders" class="page-content" style="display:none;">
       <div class="dashboard-toolbar">
-        <div><div class="dashboard-description">Daftar order — filter seluruh data, pagination 10/15/20/50</div></div>
+        <div><div class="dashboard-description">Daftar order — filter dari mirror, pagination 10/15/20/50</div></div>
         <div class="filter-area">
           <button class="btn btn-success btn-sm" disabled title="Fitur Tambah dinonaktifkan"><i class="fas fa-plus"></i> Order Baru</button>
           <button class="btn btn-primary btn-sm" onclick="reloadOrdersPage()"><i class="fas fa-sync"></i> Refresh</button>
@@ -664,6 +664,10 @@ tbody tr:hover{background:#f8fafc}
 const API_URL_MAIN = 'https://script.google.com/macros/s/AKfycbxAmTd3SWa17zWjMbCS2CXJ0BhsAFp0KZq4eNhYZRSt8a5gCaCY4JhpIEd2IRObkU9Q/exec';
 const API_URL_AGENT = 'https://script.google.com/macros/s/AKfycbwB_3vDgfeoo4ZmdvFb33wnzDMjqUn7z0SOUKO-xZxze9YZvYqpoUCS9XXQlC1CswCWzA/exec';
 
+// Sumber opsi dropdown filter Order (mirror Google Sheets)
+const ORDER_FILTER_MIRROR_ID = '1NjkNxMyWVguGTA5WU0phCHwSC76VJ8QxzLVOLsFm95A';
+const ORDER_FILTER_MIRROR_SHEET = 'Sheet1';
+
 const PASSWORD_GLOBAL = '123456'; 
 const PASSWORD_HAPUS = '123456';  
 
@@ -688,7 +692,9 @@ let orderTotal = 0, orderTotalPages = 1;
 let orderMode = 'create', orderEditingRow = null, orderDeleteTarget = null;
 let _searchTimer = null;
 
-// Dataset dan opsi filter di-cache selama sesi dashboard.
+// Cache batch besar HANYA saat filter week/agent aktif
+let _filteredBatchCache = null;
+let _filteredBatchKey = '';
 
 let agentData = [];
 let agentMode = 'create', agentEditingNama = null;
@@ -992,20 +998,12 @@ function renderWeeklyTable() {
 }
 
 /* =========================================================
-   ORDER MODULE — PAGINATION CEPAT + FILTER SELURUH DATA
-   Kompatibel dengan API lama: hanya memakai action ordersPage.
-   - Saat menu dibuka: ambil satu halaman untuk tabel.
-   - Dataset lengkap dibaca di background, bukan menahan tabel.
-   - Opsi filter dibangun dari seluruh dataset dan di-cache di memori.
-   - Saat filter dipilih: gunakan cache, lalu pagination di browser.
+   ORDER MODULE — SERVER PAGINATION + FILTER DARI MIRROR SHEET
+   - Halaman awal hanya mengambil 1 halaman data.
+   - Opsi Kode Minggu dan Agent dibaca dari Google Sheet mirror.
+   - Data order yang ditampilkan tetap diambil dari API ordersPage.
 ========================================================= */
 let _orderRequestSeq = 0;
-let _orderDatasetCache = new Map();
-let _orderDatasetPromises = new Map();
-let _orderDatasetGeneration = 0;
-let _orderFilterOptionsLoaded = false;
-let _orderFilterOptionsPromise = null;
-
 async function loadOrdersPage() {
   const tbody = document.getElementById('ordersTableBody');
   const requestId = ++_orderRequestSeq;
@@ -1019,8 +1017,6 @@ async function loadOrdersPage() {
     }
     if (requestId !== _orderRequestSeq) return;
     renderOrdersTable();
-
-    // Memuat opsi filter di background. Tidak menahan render tabel.
     populateOrderFilters();
   } catch (err) {
     if (requestId !== _orderRequestSeq) return;
@@ -1030,7 +1026,7 @@ async function loadOrdersPage() {
   }
 }
 
-/* Halaman normal: hanya meminta sejumlah baris sesuai pagination. */
+/* Halaman biasa: server hanya mengirim data sesuai pageSize. */
 async function loadOrdersPagePureServer(requestId) {
   const res = await apiGetMain('ordersPage', {
     page: orderPage,
@@ -1051,70 +1047,48 @@ async function loadOrdersPagePureServer(requestId) {
   }
 }
 
-/*
- * Membaca seluruh hasil ordersPage per batch.
- * Proses ini dijalankan di background setelah tabel pertama tampil.
- * Cache hanya berlaku selama halaman dashboard masih terbuka.
- */
-async function ensureOrderDataset(search, sortBy) {
-  const key = JSON.stringify({ search: search || '', sortBy: sortBy || 'newest' });
-  if (_orderDatasetCache.has(key)) return _orderDatasetCache.get(key);
-  if (_orderDatasetPromises.has(key)) return _orderDatasetPromises.get(key);
-
-  const generation = _orderDatasetGeneration;
-  const promise = (async function () {
-    const allRows = [];
-    const batchSize = 1000;
-    let page = 1;
-    let expectedTotal = null;
-    const first = await apiGetMain('ordersPage', {
-      page: page, pageSize: batchSize, search: search || '', sortBy: sortBy || 'newest'
-    });
-    if (first && first.error) throw new Error(first.error);
-    if (!first || !first.success) throw new Error('Response ordersPage tidak valid saat membaca seluruh data.');
-
-    let rows = Array.isArray(first.rows) ? first.rows : [];
-    allRows.push(...rows);
-    expectedTotal = Number(first.total);
-    page++;
-
-    while (rows.length && (Number.isFinite(expectedTotal) ? allRows.length < expectedTotal : true)) {
-      if (generation !== _orderDatasetGeneration) return [];
-      const res = await apiGetMain('ordersPage', {
-        page: page, pageSize: batchSize, search: search || '', sortBy: sortBy || 'newest'
-      });
-      if (res && res.error) throw new Error(res.error);
-      if (!res || !res.success) throw new Error('Gagal membaca batch data order halaman ' + page + '.');
-      rows = Array.isArray(res.rows) ? res.rows : [];
-      if (!rows.length) break;
-      allRows.push(...rows);
-      if (!Number.isFinite(expectedTotal)) expectedTotal = Number(res.total);
-      page++;
-    }
-
-    if (generation === _orderDatasetGeneration) {
-      _orderDatasetCache.set(key, allRows);
-    }
-    return allRows;
-  })();
-
-  _orderDatasetPromises.set(key, promise);
-  try {
-    return await promise;
-  } finally {
-    if (_orderDatasetPromises.get(key) === promise) _orderDatasetPromises.delete(key);
-  }
-}
-
+/* Filter week/agent dilakukan di browser setelah mengambil data bertahap.
+   Ini memakai endpoint ordersPage lama, bukan action baru. */
 async function loadOrdersPageFiltered(requestId) {
-  const allRows = await ensureOrderDataset(orderSearchQ, orderSortBy);
-  if (requestId !== _orderRequestSeq) return;
+  const cacheKey = JSON.stringify({ s: orderSearchQ, w: orderWeekFilter, a: orderAgentFilter, sort: orderSortBy });
+  if (_filteredBatchCache && _filteredBatchKey === cacheKey) {
+    applyClientPagination(_filteredBatchCache);
+    return;
+  }
+
+  const allRows = [];
+  let page = 1;
+  const batchSize = 1000;
+  let total = 0;
+  const maxPages = 200;
+
+  do {
+    const res = await apiGetMain('ordersPage', {
+      page: page,
+      pageSize: batchSize,
+      search: orderSearchQ,
+      sortBy: orderSortBy
+    });
+    if (requestId !== _orderRequestSeq) return;
+    if (res && res.error) throw new Error(res.error);
+    if (!res || !res.success) throw new Error('Response ordersPage tidak valid saat memuat filter.');
+
+    const rows = Array.isArray(res.rows) ? res.rows : [];
+    allRows.push(...rows);
+    total = Number(res.total) || 0;
+    page++;
+    if (!rows.length) break;
+  } while (allRows.length < total && page <= maxPages);
+
+  if (allRows.length < total) {
+    console.warn('Data filter belum seluruhnya terbaca. Batas halaman:', maxPages);
+  }
 
   let filtered = allRows;
   if (orderWeekFilter) {
     filtered = filtered.filter(function (item) {
       const raw = item.raw || [];
-      return getWeekLabel(raw[18], raw[20]) === orderWeekFilter;
+      return String(raw[20] || '').trim().toLowerCase() === orderWeekFilter.trim().toLowerCase();
     });
   }
   if (orderAgentFilter) {
@@ -1123,7 +1097,10 @@ async function loadOrdersPageFiltered(requestId) {
       return String(raw[8] || '').trim().toLowerCase() === orderAgentFilter.trim().toLowerCase();
     });
   }
+
   if (requestId !== _orderRequestSeq) return;
+  _filteredBatchCache = filtered;
+  _filteredBatchKey = cacheKey;
   applyClientPagination(filtered);
 }
 
@@ -1137,85 +1114,147 @@ function applyClientPagination(rows) {
 }
 
 function resetOrderCaches() {
-  _orderDatasetGeneration++;
-  _orderDatasetCache.clear();
-  _orderDatasetPromises.clear();
-  _orderFilterOptionsLoaded = false;
-  _orderFilterOptionsPromise = null;
+  _filteredBatchCache = null;
+  _filteredBatchKey = '';
 }
 
-/* Opsi filter dibentuk dari SELURUH dataset. Proses berjalan di background. */
+/* =========================================================
+   MIRROR FILTER ORDER
+   Sheet1!A:A = Kode Minggu
+   Sheet1!B:B = Agent
+   Hanya untuk sumber opsi dropdown. Data order tetap berasal
+   dari API utama, sehingga tabel/pagination tidak berubah.
+========================================================= */
+let _orderFilterMirrorLoaded = false;
+let _orderFilterMirrorLoading = null;
+
+function loadOrderFilterMirror() {
+  if (_orderFilterMirrorLoaded) return Promise.resolve(_orderFilterMirrorData || []);
+  if (_orderFilterMirrorLoading) return _orderFilterMirrorLoading;
+
+  _orderFilterMirrorLoading = new Promise(function (resolve, reject) {
+    const callbackPath = 'visualization.Query.setResponse';
+    const oldGoogle = window.google;
+    const oldVisualization = oldGoogle && oldGoogle.visualization;
+    const oldQuery = oldVisualization && oldVisualization.Query;
+    const oldCallback = oldQuery && oldQuery.setResponse;
+
+    window.google = window.google || {};
+    window.google.visualization = window.google.visualization || {};
+    window.google.visualization.Query = window.google.visualization.Query || {};
+
+    let settled = false;
+    const script = document.createElement('script');
+    const cleanup = function () {
+      clearTimeout(timer);
+      try { document.body.removeChild(script); } catch (_) {}
+      if (oldCallback) {
+        window.google.visualization.Query.setResponse = oldCallback;
+      } else if (window.google && window.google.visualization && window.google.visualization.Query) {
+        try { delete window.google.visualization.Query.setResponse; } catch (_) {}
+      }
+      if (!oldGoogle && window.google && !Object.keys(window.google).length) {
+        try { delete window.google; } catch (_) {}
+      }
+    };
+    const finish = function (error, rows) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve(rows || []);
+    };
+
+    window.google.visualization.Query.setResponse = function (response) {
+      if (!response || response.status === 'error') {
+        const message = response && response.errors && response.errors[0]
+          ? response.errors[0].detailed_message || response.errors[0].message
+          : 'Tidak bisa membaca Google Sheet mirror.';
+        finish(new Error(message));
+        return;
+      }
+
+      const tableRows = response.table && Array.isArray(response.table.rows)
+        ? response.table.rows : [];
+      const result = tableRows.map(function (row) {
+        const cells = row.c || [];
+        const week = cells[0] ? (cells[0].v !== null && cells[0].v !== undefined ? cells[0].v : cells[0].f) : '';
+        const agent = cells[1] ? (cells[1].v !== null && cells[1].v !== undefined ? cells[1].v : cells[1].f) : '';
+        return {
+          week: String(week === null || week === undefined ? '' : week).trim(),
+          agent: String(agent === null || agent === undefined ? '' : agent).trim()
+        };
+      }).filter(function (item) {
+        const week = item.week.toLowerCase();
+        const agent = item.agent.toLowerCase();
+        if (!item.week && !item.agent) return false;
+        if (week === 'kode minggu' || week === 'kode_minggu') item.week = '';
+        if (agent === 'agent' || agent === 'nama agent') item.agent = '';
+        return item.week || item.agent;
+      });
+
+      finish(null, result);
+    };
+
+    const params = new URLSearchParams({
+      tqx: 'out:json',
+      sheet: ORDER_FILTER_MIRROR_SHEET,
+      range: 'A:B'
+    });
+    script.src = 'https://docs.google.com/spreadsheets/d/' +
+      ORDER_FILTER_MIRROR_ID + '/gviz/tq?' + params.toString();
+    script.onerror = function () {
+      finish(new Error('Gagal mengakses Google Sheet mirror. Pastikan akses sheet mengizinkan pembacaan publik.'));
+    };
+    const timer = setTimeout(function () {
+      finish(new Error('Waktu akses Google Sheet mirror habis.'));
+    }, 20000);
+    document.body.appendChild(script);
+  }).then(function (rows) {
+    _orderFilterMirrorData = rows;
+    _orderFilterMirrorLoaded = true;
+    return rows;
+  }).catch(function (err) {
+    _orderFilterMirrorLoading = null;
+    throw err;
+  });
+
+  return _orderFilterMirrorLoading;
+}
+
+let _orderFilterMirrorData = [];
+
 async function populateOrderFilters() {
   const weekSelect = document.getElementById('orderWeekFilter');
   const agentSelect = document.getElementById('orderAgentFilter');
   if (!weekSelect || !agentSelect) return;
 
-  if (_orderFilterOptionsLoaded) {
+  try {
+    const mirrorRows = await loadOrderFilterMirror();
+    const weeks = Array.from(new Set(mirrorRows.map(function (item) {
+      return item.week;
+    }).filter(Boolean))).sort(function (a, b) {
+      return a.localeCompare(b, 'id', { numeric: true, sensitivity: 'base' });
+    });
+    const agents = Array.from(new Set(mirrorRows.map(function (item) {
+      return item.agent;
+    }).filter(Boolean))).sort(function (a, b) {
+      return a.localeCompare(b, 'id', { sensitivity: 'base' });
+    });
+
+    weekSelect.innerHTML = '<option value="">Semua Kode Minggu</option>' + weeks.map(function (week) {
+      return '<option value="' + escapeHtml(week) + '">' + escapeHtml(week) + '</option>';
+    }).join('');
+    agentSelect.innerHTML = '<option value="">Semua Agent</option>' + agents.map(function (agent) {
+      return '<option value="' + escapeHtml(agent) + '">' + escapeHtml(agent) + '</option>';
+    }).join('');
+
     weekSelect.value = orderWeekFilter;
     agentSelect.value = orderAgentFilter;
-    return;
+  } catch (err) {
+    console.warn('Gagal load filter mirror:', err);
+    showToast('Filter', 'Opsi filter dari Google Sheet gagal dimuat: ' + err.message, 'error');
   }
-  if (_orderFilterOptionsPromise) return _orderFilterOptionsPromise;
-
-  weekSelect.disabled = true;
-  agentSelect.disabled = true;
-  weekSelect.innerHTML = '<option value="">Memuat semua kode minggu...</option>';
-  agentSelect.innerHTML = '<option value="">Memuat semua agent...</option>';
-
-  _orderFilterOptionsPromise = (async function () {
-    try {
-      const allRows = await ensureOrderDataset('', 'newest');
-      const weekMap = new Map();
-      const agents = new Set();
-
-      allRows.forEach(function (item) {
-        const raw = item.raw || [];
-        const period = String(raw[18] || '').trim();
-        const weekCode = String(raw[20] || '').trim();
-        const agent = String(raw[8] || '').trim();
-
-        if (period || weekCode) {
-          const label = getWeekLabel(period, weekCode);
-          if (!weekMap.has(label)) {
-            weekMap.set(label, {
-              label: label,
-              sortKey: weekCode ? weekHelperToNumber(weekCode) : 0,
-              sortText: period.toLowerCase()
-            });
-          }
-        }
-        if (agent) agents.add(agent);
-      });
-
-      const sortedWeeks = Array.from(weekMap.values()).sort(function (a, b) {
-        if (a.sortKey !== b.sortKey) return a.sortKey - b.sortKey;
-        return a.sortText.localeCompare(b.sortText);
-      });
-
-      weekSelect.innerHTML = '<option value="">Semua Kode Minggu</option>' + sortedWeeks.map(function (item) {
-        return '<option value="' + escapeHtml(item.label) + '">' + escapeHtml(item.label) + '</option>';
-      }).join('');
-
-      agentSelect.innerHTML = '<option value="">Semua Agent</option>' + Array.from(agents).sort().map(function (agent) {
-        return '<option value="' + escapeHtml(agent) + '">' + escapeHtml(agent) + '</option>';
-      }).join('');
-
-      weekSelect.value = orderWeekFilter;
-      agentSelect.value = orderAgentFilter;
-      _orderFilterOptionsLoaded = true;
-    } catch (err) {
-      console.warn('Gagal memuat opsi filter seluruh data:', err);
-      weekSelect.innerHTML = '<option value="">Opsi filter gagal dimuat</option>';
-      agentSelect.innerHTML = '<option value="">Opsi filter gagal dimuat</option>';
-      showToast('Filter', 'Gagal membaca seluruh opsi filter: ' + err.message, 'error');
-    } finally {
-      weekSelect.disabled = false;
-      agentSelect.disabled = false;
-      _orderFilterOptionsPromise = null;
-    }
-  })();
-
-  return _orderFilterOptionsPromise;
 }
 
 /* --- Event handler --- */
@@ -1488,12 +1527,30 @@ function confirmDelete() {
    (data lengkap hanya diambil ketika pengguna menekan Export)
 ========================================================= */
 async function getFilteredOrdersForExport() {
-  const allRows = await ensureOrderDataset(orderSearchQ, orderSortBy);
-  let filtered = allRows;
+  const allRows = [];
+  let page = 1;
+  const batchSize = 500;
+  let total = 0;
+  do {
+    const res = await apiGetMain('ordersPage', {
+      page,
+      pageSize: batchSize,
+      search: orderSearchQ,
+      sortBy: orderSortBy
+    });
+    if (res && res.error) throw new Error(res.error);
+    if (!res || !res.success) throw new Error('Gagal mengambil data export.');
+    const rows = Array.isArray(res.rows) ? res.rows : [];
+    allRows.push(...rows);
+    total = Number(res.total) || 0;
+    page++;
+    if (!rows.length) break;
+  } while (allRows.length < total && page <= 200);
 
+  let filtered = allRows;
   if (orderWeekFilter) filtered = filtered.filter(function (item) {
     const raw = item.raw || [];
-    return getWeekLabel(raw[18], raw[20]) === orderWeekFilter;
+    return String(raw[20] || '').trim().toLowerCase() === orderWeekFilter.trim().toLowerCase();
   });
   if (orderAgentFilter) filtered = filtered.filter(function (item) {
     const raw = item.raw || [];
