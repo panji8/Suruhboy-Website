@@ -686,6 +686,7 @@ let orderRows = [];
 let orderTotal = 0, orderTotalPages = 1;
 let orderMode = 'create', orderEditingRow = null, orderDeleteTarget = null;
 let _searchTimer = null;
+let _allOrdersCache = null; // cache semua order (biar tidak fetch ulang)
 
 // Cache semua order mentah (client-side filter)
 let _allOrdersCache = null;
@@ -958,7 +959,7 @@ async function loadOrdersPage() {
   if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="empty"><div class="spinner"></div>Memuat data...</td></tr>';
 
   try {
-    // Fetch semua data ke cache (sekali saja)
+    // Ambil SEMUA data sekali (loop per 100), simpan di cache
     if (!_allOrdersCache) {
       _allOrdersCache = [];
       const seen = new Set();
@@ -989,6 +990,67 @@ async function loadOrdersPage() {
         else p++;
       }
     }
+
+    // ---- FILTER CLIENT-SIDE ----
+    let rows = _allOrdersCache.slice();
+
+    // Search
+    const q = orderSearchQ.trim().toLowerCase();
+    if (q) {
+      rows = rows.filter(item => {
+        const r = item.raw || [];
+        return [r[3], r[4], r[8], r[5], r[21], r[20], r[18], r[1]]
+          .map(v => String(v || '').toLowerCase()).join(' ').includes(q);
+      });
+    }
+
+    // Filter Week (label gabungan: "Periode — Kode")
+    if (orderWeekFilter) {
+      rows = rows.filter(item => {
+        const r = item.raw || [];
+        const p = String(r[18] || '').trim();
+        const k = String(r[20] || '').trim();
+        let label = '';
+        if (p && k) label = p + ' — ' + k;
+        else if (p) label = p;
+        else label = k;
+        return label === orderWeekFilter;
+      });
+    }
+
+    // Filter Agent
+    if (orderAgentFilter) {
+      rows = rows.filter(item => 
+        String(item.raw && item.raw[8] || '').trim().toLowerCase() === orderAgentFilter.toLowerCase()
+      );
+    }
+
+    // Sort
+    rows.sort((a, b) => {
+      const ra = a.raw || [], rb = b.raw || [];
+      if (orderSortBy === 'nominalHigh') return parseNominalClient(rb[CONVERT_NOMINAL_INDEX]) - parseNominalClient(ra[CONVERT_NOMINAL_INDEX]);
+      if (orderSortBy === 'nominalLow') return parseNominalClient(ra[CONVERT_NOMINAL_INDEX]) - parseNominalClient(rb[CONVERT_NOMINAL_INDEX]);
+      if (orderSortBy === 'oldest') return (a.rowNumber || 0) - (b.rowNumber || 0);
+      return (b.rowNumber || 0) - (a.rowNumber || 0);
+    });
+
+    orderTotal = rows.length;
+    orderTotalPages = Math.max(1, Math.ceil(orderTotal / orderPageSize));
+    if (orderPage > orderTotalPages) orderPage = orderTotalPages;
+    if (orderPage < 1) orderPage = 1;
+
+    const start = (orderPage - 1) * orderPageSize;
+    orderRows = rows.slice(start, start + orderPageSize);
+
+    renderOrdersTable();
+    populateOrderFilters();
+
+  } catch (err) {
+    console.error(err);
+    if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="empty">Gagal: ' + escapeHtml(err.message) + '</td></tr>';
+    showToast('Gagal', err.message, 'error');
+  }
+}
 
     // === FILTER CLIENT-SIDE ===
     let rows = _allOrdersCache.slice();
