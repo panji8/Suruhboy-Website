@@ -407,7 +407,7 @@ tbody tr:hover{background:#f8fafc}
     <!-- ORDERS -->
     <div id="page-orders" class="page-content" style="display:none;">
       <div class="dashboard-toolbar">
-        <div><div class="dashboard-description">Daftar order — server-side pagination (10/15/20/50)</div></div>
+        <div><div class="dashboard-description">Daftar order — filter client-side, pagination 10/15/20/50</div></div>
         <div class="filter-area">
           <button class="btn btn-success btn-sm" disabled title="Fitur Tambah dinonaktifkan"><i class="fas fa-plus"></i> Order Baru</button>
           <button class="btn btn-primary btn-sm" onclick="reloadOrdersPage()"><i class="fas fa-sync"></i> Refresh</button>
@@ -471,7 +471,6 @@ tbody tr:hover{background:#f8fafc}
     <!-- AGENTS -->
     <div id="page-agents" class="page-content" style="display:none;">
       <div class="agent-container">
-        
         <div class="agent-header">
           <div>
             <h2>Agent Management</h2>
@@ -497,7 +496,6 @@ tbody tr:hover{background:#f8fafc}
           </div>
         </div>
 
-        <!-- DAFTAR AGENT -->
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; margin-top:24px;">
           <h3 style="font-size:16px; font-weight:700; display:flex; align-items:center; gap:8px; margin:0;">
             <i class="fas fa-address-book" style="color:var(--primary)"></i> Daftar Agent
@@ -512,7 +510,6 @@ tbody tr:hover{background:#f8fafc}
           <div class="pagination-buttons" id="agentPaginationBtns"></div>
         </div>
 
-        <!-- SECTION TAGIHAN & INVOICE -->
         <div class="invoice-wrapper" style="margin-top:32px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:12px;">
             <h3 style="font-size:16px; font-weight:700; display:flex; align-items:center; gap:8px; margin:0;">
@@ -682,14 +679,16 @@ let isAdminAuthenticated = false;
 let rawData = [], filteredData = [], weeklyData = [], revenueChart = null;
 
 // === ORDER STATE ===
-let allOrdersRaw = [];       // hanya dipakai untuk dropdown filter & export sementara
 let orderPage = 1, orderPageSize = 10;
 let orderSearchQ = '', orderSortBy = 'newest';
 let orderWeekFilter = '', orderAgentFilter = '';
-let orderRows = [];          // baris halaman aktif (dari server)
+let orderRows = [];
 let orderTotal = 0, orderTotalPages = 1;
 let orderMode = 'create', orderEditingRow = null, orderDeleteTarget = null;
 let _searchTimer = null;
+
+// Cache semua order mentah (client-side filter)
+let _allOrdersCache = null;
 
 let agentData = [];
 let agentMode = 'create', agentEditingNama = null;
@@ -820,6 +819,15 @@ function escapeHtml(value) {
 }
 function truncate(str, len) { const s = String(str || ''); return s.length > len ? s.slice(0, len) + '…' : s; }
 
+// Label gabungan Periode — Kode untuk filter Kode Minggu
+function getWeekLabel(periode, kode) {
+  const p = String(periode || '').trim();
+  const k = String(kode || '').trim();
+  if (p && k) return p + ' — ' + k;
+  if (p) return p;
+  return k;
+}
+
 /* =========================================================
    LOGIN
 ========================================================= */
@@ -942,34 +950,93 @@ function renderWeeklyTable() {
 }
 
 /* =========================================================
-   ORDER MODULE — SERVER-SIDE PAGINATION
-   (load hanya halaman aktif, tidak load all data)
+   ORDER MODULE — CLIENT-SIDE FILTER + PAGINATION
+   Semua data di-fetch sekali (cache), lalu filter/paginate di client.
 ========================================================= */
 async function loadOrdersPage() {
   const tbody = document.getElementById('ordersTableBody');
-  if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="empty"><div class="spinner"></div>Memuat halaman ' + orderPage + '...</td></tr>';
+  if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="empty"><div class="spinner"></div>Memuat data...</td></tr>';
 
   try {
-    const res = await apiGetMain('ordersPage', {
-      page: orderPage,
-      pageSize: orderPageSize,
-      search: orderSearchQ,
-      sortBy: orderSortBy,
-      weekFilter: orderWeekFilter,    // dikirim ke backend (jika support)
-      agentFilter: orderAgentFilter   // dikirim ke backend (jika support)
+    // Fetch semua data ke cache (sekali saja)
+    if (!_allOrdersCache) {
+      _allOrdersCache = [];
+      const seen = new Set();
+      let p = 1;
+      const batch = 100;
+      let hasMore = true;
+      let maxLoop = 100;
+
+      while (hasMore && maxLoop-- > 0) {
+        if (tbody) tbody.innerHTML = `<tr><td colspan="12" class="empty"><div class="spinner"></div>Memuat data... (${_allOrdersCache.length} terbaca)</td></tr>`;
+
+        const res = await apiGetMain('ordersPage', { page: p, pageSize: batch, search: '', sortBy: 'newest' });
+        if (res && res.error) throw new Error(res.error);
+        if (!res || !res.success) throw new Error('Response tidak valid.');
+
+        const rows = res.rows || [];
+        let newCount = 0;
+        rows.forEach(r => {
+          const key = r.rowNumber;
+          if (key !== undefined && !seen.has(key)) {
+            seen.add(key);
+            _allOrdersCache.push(r);
+            newCount++;
+          }
+        });
+
+        if (rows.length < batch || newCount === 0) hasMore = false;
+        else p++;
+      }
+    }
+
+    // === FILTER CLIENT-SIDE ===
+    let rows = _allOrdersCache.slice();
+
+    // Search
+    const q = orderSearchQ.trim().toLowerCase();
+    if (q) {
+      rows = rows.filter(item => {
+        const r = item.raw || [];
+        return [r[3], r[4], r[8], r[5], r[21], r[20], r[18], r[1]]
+          .map(v => String(v || '').toLowerCase()).join(' ').includes(q);
+      });
+    }
+
+    // Filter Kode Minggu (label gabungan Periode — Kode)
+    if (orderWeekFilter) {
+      rows = rows.filter(item => {
+        const r = item.raw || [];
+        return getWeekLabel(r[18], r[20]) === orderWeekFilter;
+      });
+    }
+
+    // Filter Agent
+    if (orderAgentFilter) {
+      rows = rows.filter(item =>
+        String(item.raw && item.raw[8] || '').trim().toLowerCase() === orderAgentFilter.toLowerCase()
+      );
+    }
+
+    // Sort
+    rows.sort((a, b) => {
+      const ra = a.raw || [], rb = b.raw || [];
+      if (orderSortBy === 'nominalHigh') return parseNominalClient(rb[CONVERT_NOMINAL_INDEX]) - parseNominalClient(ra[CONVERT_NOMINAL_INDEX]);
+      if (orderSortBy === 'nominalLow') return parseNominalClient(ra[CONVERT_NOMINAL_INDEX]) - parseNominalClient(rb[CONVERT_NOMINAL_INDEX]);
+      if (orderSortBy === 'oldest') return (a.rowNumber || 0) - (b.rowNumber || 0);
+      return (b.rowNumber || 0) - (a.rowNumber || 0);
     });
 
-    if (res && res.error) throw new Error(res.error);
-    if (!res || !res.success) throw new Error('Response tidak valid.');
+    // Pagination client-side
+    orderTotal = rows.length;
+    orderTotalPages = Math.max(1, Math.ceil(orderTotal / orderPageSize));
+    if (orderPage > orderTotalPages) orderPage = orderTotalPages;
+    if (orderPage < 1) orderPage = 1;
 
-    orderRows = res.rows || [];
-    orderPage = res.page || orderPage;
-    orderTotal = res.total || 0;
-    orderTotalPages = res.totalPages || 1;
+    const start = (orderPage - 1) * orderPageSize;
+    orderRows = rows.slice(start, start + orderPageSize);
 
     renderOrdersTable();
-
-    // Isi dropdown filter dari data halaman aktif + data dashboard (jika ada)
     populateOrderFilters();
 
   } catch (err) {
@@ -983,55 +1050,29 @@ function populateOrderFilters() {
   const weekSelect = document.getElementById('orderWeekFilter');
   const agentSelect = document.getElementById('orderAgentFilter');
 
-  // Sumber data: dashboard (rawData) + halaman aktif (orderRows)
-  const source = (rawData && rawData.length) ? rawData : [];
-  const fromRows = (orderRows || []).map(r => ({
-    periode: r.raw ? r.raw[18] : '',   // Periode Minggu
-    kode:    r.raw ? r.raw[20] : '',   // Kode Minggu
-    agent:   r.raw ? r.raw[8]  : ''
-  }));
+  if (!_allOrdersCache) return;
 
   // === FILTER KODE MINGGU ===
-  // Ambil gabungan dari "Periode Minggu" (raw[18]) + "Kode Minggu" (raw[20])
   if (weekSelect) {
-    const weekMap = new Map(); // key: string yang ditampilkan, value: data untuk sorting
+    const weekMap = new Map();
 
-    function addWeek(periode, kode) {
-      const p = String(periode || '').trim();
-      const k = String(kode || '').trim();
+    _allOrdersCache.forEach(item => {
+      const r = item.raw || [];
+      const p = String(r[18] || '').trim();
+      const k = String(r[20] || '').trim();
       if (!p && !k) return;
 
-      // Tampilan: "Periode — Kode" kalau keduanya ada
-      // Contoh: "15 Nov - 21 Nov — XX"
-      let label = '';
-      if (p && k) label = p + ' — ' + k;
-      else if (p) label = p;
-      else label = k;
-
+      const label = getWeekLabel(p, k);
       if (!weekMap.has(label)) {
         weekMap.set(label, {
           label: label,
-          periode: p,
-          kode: k,
-          // Nomor urut untuk sorting: pakai weekHelperToNumber dari kode,
-          // jika kosong fallback ke string periode
           sortKey: k ? weekHelperToNumber(k) : 0,
           sortText: p.toLowerCase()
         });
       }
-    }
-
-    // Sumber 1: dari dashboard (rawData)
-    source.forEach(row => {
-      addWeek(row.week, row.weekHelperA);
     });
 
-    // Sumber 2: dari halaman aktif (orderRows)
-    fromRows.forEach(r => {
-      addWeek(r.periode, r.kode);
-    });
-
-    // Sort: mula-mula pakai sortKey (A=1, B=2, ... Z=26), jika sama pakai periode
+    // Urutkan: Kode Minggu (A=1, B=2, ... Z=26) → Periode
     const sortedWeeks = Array.from(weekMap.values()).sort((a, b) => {
       if (a.sortKey !== b.sortKey) return a.sortKey - b.sortKey;
       return a.sortText.localeCompare(b.sortText);
@@ -1044,7 +1085,6 @@ function populateOrderFilters() {
     });
     weekSelect.innerHTML = html;
 
-    // Set nilai lama kalau masih ada
     const validLabels = new Set(sortedWeeks.map(x => x.label));
     weekSelect.value = validLabels.has(cur) ? cur : '';
     if (!validLabels.has(cur)) orderWeekFilter = '';
@@ -1053,8 +1093,11 @@ function populateOrderFilters() {
   // === FILTER AGENT ===
   if (agentSelect) {
     const agents = new Set();
-    source.forEach(row => { const a = String(row.agent || '').trim(); if (a) agents.add(a); });
-    fromRows.forEach(row => { const a = String(row.agent || '').trim(); if (a) agents.add(a); });
+    _allOrdersCache.forEach(item => {
+      const a = String(item.raw && item.raw[8] || '').trim();
+      if (a) agents.add(a);
+    });
+
     const cur = agentSelect.value;
     let html = '<option value="">Semua Agent</option>';
     Array.from(agents).sort().forEach(a => {
@@ -1069,6 +1112,7 @@ function populateOrderFilters() {
 function reloadOrdersPage() {
   orderPage = 1;
   orderSearchQ = ''; orderWeekFilter = ''; orderAgentFilter = ''; orderSortBy = 'newest';
+  _allOrdersCache = null; // reset cache
   const s = document.getElementById('orderSearch'); if (s) s.value = '';
   const w = document.getElementById('orderWeekFilter'); if (w) w.value = '';
   const a = document.getElementById('orderAgentFilter'); if (a) a.value = '';
@@ -1142,7 +1186,7 @@ function renderOrdersTable() {
     const periodeMinggu = String(raw[18] || '');
     const kodeMinggu = String(raw[20] || '');
     const orderId = String(raw[21] || '');
-    const convertNominalRaw = raw[13]; // index 12 = kolom ke-13
+    const convertNominalRaw = raw[CONVERT_NOMINAL_INDEX];
 
     return `
       <tr>
@@ -1251,6 +1295,7 @@ function submitOrderForm() {
       if (!res || !res.success) throw new Error('Gagal menyimpan.');
       showToast('Berhasil', 'Biaya & Agent diperbarui.', 'success');
       closeOrderModal(); 
+      _allOrdersCache = null; // reset cache
       loadOrdersPage(); 
     })
     .catch(function (err) {
@@ -1310,7 +1355,9 @@ function confirmDelete() {
       if (res && res.error) throw new Error(res.error);
       if (!res || !res.success) throw new Error('Gagal menghapus.');
       showToast('Berhasil', 'Order dihapus.', 'success');
-      closeConfirmModal(); loadOrdersPage();
+      closeConfirmModal(); 
+      _allOrdersCache = null; // reset cache
+      loadOrdersPage();
     })
     .catch(function (err) { 
       errorEl.textContent = err.message;
@@ -1321,32 +1368,47 @@ function confirmDelete() {
 }
 
 /* =========================================================
-   DOWNLOAD ORDERS — EXCEL & PDF
-   Fetch semua hasil filter dulu (loop), baru export
+   DOWNLOAD ORDERS — EXCEL & PDF (dari cache terfilter)
 ========================================================= */
-async function fetchAllOrdersForExport() {
-  const all = [];
-  let p = 1;
-  const batch = 100;
-  let hasMore = true;
+function getFilteredOrdersForExport() {
+  if (!_allOrdersCache) return [];
+  let rows = _allOrdersCache.slice();
 
-  while (hasMore) {
-    const res = await apiGetMain('ordersPage', {
-      page: p, pageSize: batch,
-      search: orderSearchQ, sortBy: orderSortBy,
-      weekFilter: orderWeekFilter, agentFilter: orderAgentFilter
+  // Search
+  const q = orderSearchQ.trim().toLowerCase();
+  if (q) {
+    rows = rows.filter(item => {
+      const r = item.raw || [];
+      return [r[3], r[4], r[8], r[5], r[21], r[20], r[18], r[1]]
+        .map(v => String(v || '').toLowerCase()).join(' ').includes(q);
     });
-    if (res && res.error) throw new Error(res.error);
-    if (!res || !res.success) throw new Error('Gagal ambil data export.');
-
-    const rows = res.rows || [];
-    if (rows.length > 0) all.push(...rows);
-    if (rows.length < batch) hasMore = false;
-    else p++;
-    if (p > 200) hasMore = false;
   }
 
-  return all;
+  // Filter Kode Minggu
+  if (orderWeekFilter) {
+    rows = rows.filter(item => {
+      const r = item.raw || [];
+      return getWeekLabel(r[18], r[20]) === orderWeekFilter;
+    });
+  }
+
+  // Filter Agent
+  if (orderAgentFilter) {
+    rows = rows.filter(item =>
+      String(item.raw && item.raw[8] || '').trim().toLowerCase() === orderAgentFilter.toLowerCase()
+    );
+  }
+
+  // Sort
+  rows.sort((a, b) => {
+    const ra = a.raw || [], rb = b.raw || [];
+    if (orderSortBy === 'nominalHigh') return parseNominalClient(rb[CONVERT_NOMINAL_INDEX]) - parseNominalClient(ra[CONVERT_NOMINAL_INDEX]);
+    if (orderSortBy === 'nominalLow') return parseNominalClient(ra[CONVERT_NOMINAL_INDEX]) - parseNominalClient(rb[CONVERT_NOMINAL_INDEX]);
+    if (orderSortBy === 'oldest') return (a.rowNumber || 0) - (b.rowNumber || 0);
+    return (b.rowNumber || 0) - (a.rowNumber || 0);
+  });
+
+  return rows;
 }
 
 function getOrderExportRows(list) {
@@ -1377,9 +1439,12 @@ function buildOrderExportSuffix() {
 }
 
 async function downloadOrdersExcel() {
-  showToast('Info', 'Mengambil semua data untuk export...', 'info');
   try {
-    const list = await fetchAllOrdersForExport();
+    if (!_allOrdersCache) {
+      showToast('Info', 'Menyiapkan data, tunggu sebentar...', 'info');
+      await loadOrdersPage();
+    }
+    const list = getFilteredOrdersForExport();
     if (!list.length) { showToast('Gagal', 'Tidak ada data untuk diunduh.', 'error'); return; }
 
     const data = getOrderExportRows(list);
@@ -1400,9 +1465,12 @@ async function downloadOrdersExcel() {
 }
 
 async function downloadOrdersPDF() {
-  showToast('Info', 'Mengambil semua data untuk export...', 'info');
   try {
-    const list = await fetchAllOrdersForExport();
+    if (!_allOrdersCache) {
+      showToast('Info', 'Menyiapkan data, tunggu sebentar...', 'info');
+      await loadOrdersPage();
+    }
+    const list = getFilteredOrdersForExport();
     if (!list.length) { showToast('Gagal', 'Tidak ada data untuk diunduh.', 'error'); return; }
 
     const { jsPDF } = window.jspdf;
